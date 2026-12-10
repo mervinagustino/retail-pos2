@@ -7,10 +7,10 @@ name: Retail POS Android CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -45,6 +45,25 @@ jobs:
           flutter-version: "3.47.0"
           cache: true
 
+      - name: Locate Flutter project root
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "pubspec.yaml" && -f "build_release_apks.sh" ]]; then
+            project_dir="."
+          elif [[ -f "retail-pos2/pubspec.yaml" && -f "retail-pos2/build_release_apks.sh" ]]; then
+            project_dir="retail-pos2"
+          else
+            echo "Cannot locate Flutter project root." >&2
+            echo "Expected pubspec.yaml and build_release_apks.sh in repository root or ./retail-pos2/." >&2
+            echo "Repository files at top level:" >&2
+            ls -la >&2
+            exit 1
+          fi
+          echo "dir=$project_dir" >> "$GITHUB_OUTPUT"
+          echo "Using Flutter project directory: $project_dir"
+
       - name: Verify toolchain
         run: |
           flutter --version
@@ -54,6 +73,7 @@ jobs:
 
       - name: Configure Firebase flavor files (optional)
         if: env.FIREBASE_ENABLED == 'true'
+        working-directory: ${{ steps.project.outputs.dir }}
         env:
           OWNER_FIREBASE_JSON_B64: ${{ secrets.OWNER_FIREBASE_JSON_B64 }}
           ADMIN_FIREBASE_JSON_B64: ${{ secrets.ADMIN_FIREBASE_JSON_B64 }}
@@ -73,15 +93,17 @@ jobs:
             mkdir -p "android/app/src/$flavor"
             printf '%s' "$encoded" | base64 --decode > "android/app/src/$flavor/google-services.json"
             test -s "android/app/src/$flavor/google-services.json"
+            python3 -m json.tool "android/app/src/$flavor/google-services.json" >/dev/null
           done
 
       - name: Resolve dependencies, analyze, test, and build all APK flavors
-        run: ./build_release_apks.sh
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: bash ./build_release_apks.sh
 
       - name: Upload release APKs
         uses: actions/upload-artifact@v4
         with:
           name: retail-pos-android-apks-${{ github.sha }}
-          path: release-apks/*.apk
+          path: ${{ steps.project.outputs.dir }}/release-apks/*.apk
           if-no-files-found: error
           retention-days: 14
