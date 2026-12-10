@@ -1,0 +1,87 @@
+# This workflow uses actions that are not certified by GitHub.
+# They are provided by a third-party and are governed by
+# separate terms of service, privacy policy, and support
+# documentation.
+
+name: Retail POS Android CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retail-pos-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-test-build:
+    name: Analyze, test, and build Android APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FIREBASE_ENABLED: ${{ vars.FIREBASE_ENABLED || 'false' }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.0"
+          cache: true
+
+      - name: Verify toolchain
+        run: |
+          flutter --version
+          dart --version
+          java -version
+          flutter doctor -v
+
+      - name: Configure Firebase flavor files (optional)
+        if: env.FIREBASE_ENABLED == 'true'
+        env:
+          OWNER_FIREBASE_JSON_B64: ${{ secrets.OWNER_FIREBASE_JSON_B64 }}
+          ADMIN_FIREBASE_JSON_B64: ${{ secrets.ADMIN_FIREBASE_JSON_B64 }}
+          CUSTOMER_FIREBASE_JSON_B64: ${{ secrets.CUSTOMER_FIREBASE_JSON_B64 }}
+        run: |
+          set -euo pipefail
+          for flavor in owner admin customer; do
+            case "$flavor" in
+              owner) encoded="$OWNER_FIREBASE_JSON_B64" ;;
+              admin) encoded="$ADMIN_FIREBASE_JSON_B64" ;;
+              customer) encoded="$CUSTOMER_FIREBASE_JSON_B64" ;;
+            esac
+            if [[ -z "$encoded" ]]; then
+              echo "Missing base64 Firebase config secret for flavor: $flavor" >&2
+              exit 1
+            fi
+            mkdir -p "android/app/src/$flavor"
+            printf '%s' "$encoded" | base64 --decode > "android/app/src/$flavor/google-services.json"
+            test -s "android/app/src/$flavor/google-services.json"
+          done
+
+      - name: Resolve dependencies, analyze, test, and build all APK flavors
+        run: ./build_release_apks.sh
+
+      - name: Upload release APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: retail-pos-android-apks-${{ github.sha }}
+          path: release-apks/*.apk
+          if-no-files-found: error
+          retention-days: 14
